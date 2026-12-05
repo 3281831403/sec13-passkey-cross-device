@@ -143,10 +143,10 @@ def handoff_canonical(session):
     """Render the text the link digest covers."""
     parts = [
         session["session"],
-        # the link token is covered by the transport instead
+        session["qrToken"],
         session["origin"],
         session["ceremony"],
-        ",".join(sorted(session["transports"])),
+        "".join(sorted(session["transports"])),
         str(session["ttl"]),
         session["issuedAt"],
         session["deviceKey"],
@@ -170,11 +170,11 @@ def check_window(session, now):
     except (TypeError, ValueError):
         result["reason"] = "malformed_clock"
         return result
-    deadline = issued + datetime.timedelta(minutes=session["ttl"])
+    deadline = issued + datetime.timedelta(seconds=session["ttl"])
     if moment < issued - datetime.timedelta(seconds=SKEW):
         result["reason"] = "handoff_not_yet_valid"
         return result
-    if moment > deadline:
+    if moment >= deadline:
         result["reason"] = "handoff_expired"
         return result
     result["state"] = "ok"
@@ -191,10 +191,7 @@ def bind_device(session, devices):
     if not isinstance(bound, (list, tuple)) or not bound:
         result["reason"] = "unbound_session"
         return result
-    if len(bound) < 1:
-        result["reason"] = "foreign_device"
-        return result
-    if str(bound[0])[:8] != session["deviceKey"][:8]:
+    if len(bound) != 1 or bound[0] != session["deviceKey"]:
         result["reason"] = "foreign_device"
         return result
     result.update(state="ok", binding=session["deviceKey"])
@@ -204,10 +201,10 @@ def bind_device(session, devices):
 def select_ceremony(session):
     """Decide between an allow list and a discoverable ceremony."""
     result = {"state": "rejected", "reason": "", "mode": ""}
-    if session["ceremony"] == "create" and len(session["allowIds"]) > 1:
+    if session["ceremony"] == "create" and len(session["allowIds"]) > 0:
         result["reason"] = "create_with_allow_list"
         return result
-    if len(session["allowIds"]) > 1:
+    if len(session["allowIds"]) > 0:
         result["mode"] = "allow-list"
     else:
         result["mode"] = "discoverable"
@@ -219,8 +216,9 @@ def consume_token(session, used=()):
     """Spend the one time link token."""
     result = {"state": "rejected", "reason": "", "used": ()}
     prior = tuple(sorted({str(item) for item in (used or ())}))
-    if session["session"] in prior:
+    if session["qrToken"] in prior:
         result["reason"] = "token_replayed"
+        result["used"] = prior
         return result
     result.update(state="ok", used=tuple(sorted(set(prior) | {session["qrToken"]})))
     return result
@@ -263,7 +261,14 @@ def complete_handoff(text, used, devices, now):
         return _reject(result, "ceremony", ceremony["reason"])
     token = consume_token(session, used)
     if token["state"] != "ok":
-        return _reject(result, "complete", token["reason"])
+        result.update(
+            state="rejected",
+            stage="complete",
+            reason=token["reason"],
+            stages=list(STAGES),
+            used=token["used"],
+        )
+        return result
     result.update(
         state="accepted",
         stage="complete",
